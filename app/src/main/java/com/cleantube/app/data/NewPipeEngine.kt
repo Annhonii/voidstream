@@ -12,6 +12,7 @@ import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.Stream
@@ -57,7 +58,7 @@ private class NpDownloader : Downloader() {
  * unscramble ("deobfuscate") the links so googlevideo.com doesn't answer HTTP 403 / throttle them.
  */
 object Np {
-    const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
+    const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0"
 
     private var started = false
 
@@ -69,27 +70,14 @@ object Np {
         NewPipe.init(NpDownloader(), Localization("en", country), ContentCountry(country))
     }
 
-    // YoutubeParsingHelper has helpers that say which app-client a link was made for (links only work with that
-    // client's User-Agent). They are called through reflection so a renamed helper never breaks the build:
-    // we simply fall back to the default User-Agent.
-    private val helper by lazy {
-        runCatching { Class.forName("org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper") }.getOrNull()
-    }
-
-    private fun urlIs(method: String, url: String): Boolean = runCatching {
-        helper!!.getMethod(method, String::class.java).invoke(null, url) as Boolean
-    }.getOrDefault(false)
-
-    private fun clientAgent(method: String): String? = runCatching {
-        helper!!.getMethod(method, Localization::class.java).invoke(null, *arrayOf<Any?>(null)) as String
-    }.getOrNull()
-
-    /** The User-Agent a stream link must be fetched with. */
-    fun userAgentFor(url: String): String = when {
-        urlIs("isAndroidStreamingUrl", url) -> clientAgent("getAndroidUserAgent") ?: USER_AGENT
-        urlIs("isIosStreamingUrl", url) -> clientAgent("getIosUserAgent") ?: USER_AGENT
-        else -> USER_AGENT
-    }
+    /**
+     * The User-Agent a stream link must be fetched with. Extractor 0.27+ takes the streams from YouTube's
+     * visionOS client, and the NewPipe app sends that client's User-Agent for those links.
+     * Called directly (not by reflection), so a rename in the extractor fails the build instead of the download.
+     */
+    fun userAgentFor(url: String): String =
+        if (YoutubeParsingHelper.isVisionOsStreamingUrl(url)) YoutubeParsingHelper.getVisionOsUserAgent(null)
+        else USER_AGENT
 
     private fun Stream.directUrl(): String? =
         if (deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && isUrl) content else null

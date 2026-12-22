@@ -68,7 +68,7 @@ android {
 }
 
 dependencies {
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.webkit:webkit:1.12.1")
@@ -102,8 +102,9 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
 
     // NewPipe engine: the same extractor the NewPipe app uses to get playable / downloadable stream links.
-    // If YouTube breaks downloads again, bump this to the newest release tag:
+    // Pinned to the same commit the NewPipe app uses (gradle/libs.versions.toml there).
+    // If YouTube breaks downloads again, take the newer value from NewPipe or a release tag:
     // https://github.com/TeamNewPipe/NewPipeExtractor/releases
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:87dea8c68c654025d6eeb8dea80f1c211c2f5d32")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
