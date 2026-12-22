@@ -53,29 +53,10 @@ object Playback {
         return if (System.currentTimeMillis() - e.at < TTL_MS) e.info else null
     }
 
-    /**
-     * [safe] = skip the fast path and use the NewPipe engine (used after a link failed to play).
-     * The fast path is one HTTP request (~0.3 s); NewPipe loads the watch page and unscrambles links (1-3 s).
-     */
-    private suspend fun fetch(id: String, safe: Boolean): StreamInfo {
-        if (!safe) {
-            try {
-                val i = Streams.fetchFast(id)
-                if (ladder(i).isNotEmpty()) return i
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Fall through to the NewPipe engine: it asks YouTube differently and may still get through.
-            }
-        }
-        return Streams.fetch(id)
-    }
-
-    suspend fun resolve(id: String, force: Boolean = false, safe: Boolean = false): StreamInfo {
+    suspend fun resolve(id: String, force: Boolean = false): StreamInfo {
         if (!force) cached(id)?.let { return it }
-        val key = "$id|$safe"
         val job = synchronized(inflight) {
-            inflight[key] ?: scope.async { fetch(id, safe) }.also { inflight[key] = it }
+            inflight[id] ?: scope.async { Streams.fetch(id) }.also { inflight[id] = it }
         }
         try {
             val info = try {
@@ -93,7 +74,7 @@ object Playback {
             blockStrikes = 0
             return info
         } finally {
-            if (job.isCompleted) synchronized(inflight) { if (inflight[key] === job) inflight.remove(key) }
+            if (job.isCompleted) synchronized(inflight) { if (inflight[id] === job) inflight.remove(id) }
         }
     }
 
@@ -125,8 +106,7 @@ object Playback {
     fun warmUp() {
         if (!Graph.store.fastStart) return
         scope.launch {
-            // One light request only. (The NewPipe engine is no longer pre-loaded at start: that was a second
-            // request on every app launch. It loads the first time it is really needed.)
+            // Loads the NewPipe engine once by looking up a short public video.
             runCatching { resolve("jNQXAC9IVRw") }
         }
     }

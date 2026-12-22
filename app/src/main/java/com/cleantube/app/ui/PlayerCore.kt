@@ -242,9 +242,7 @@ class CtPlayer(
 
     private var info: StreamInfo? = null
     private var job: Job? = null
-    private var stallJob: Job? = null
     private var retries = 0
-    private var safe = false
     private var released = false
 
     private val listener = object : Player.Listener {
@@ -278,7 +276,6 @@ class CtPlayer(
             // most often an expired / refused link: get fresh ones and carry on from the same second
             if (retries < 2) {
                 retries++
-                safe = true // the fast link failed: use the NewPipe engine's links from now on
                 load(force = true, resumeMs = exo.currentPosition.coerceAtLeast(0L))
             } else {
                 fail("Couldn't play this video (${error.errorCodeName}).")
@@ -301,7 +298,7 @@ class CtPlayer(
         }
         job = scope.launch {
             try {
-                val i = Playback.resolve(videoId, force, safe)
+                val i = Playback.resolve(videoId, force)
                 info = i
                 heights = Playback.ladder(i).map { Playback.heightOf(it) }.filter { it > 0 }.distinct().sorted()
                 prepare(i, resumeMs)
@@ -340,7 +337,7 @@ class CtPlayer(
             }
             i.hlsUrl.isNotEmpty() -> {
                 currentHeight = 0
-                HlsMediaSource.Factory(httpFactory(Np.USER_AGENT)).createMediaSource(MediaItem.fromUri(i.hlsUrl))
+                HlsMediaSource.Factory(httpFactory(Np.userAgentFor(i.hlsUrl))).createMediaSource(MediaItem.fromUri(i.hlsUrl))
             }
             else -> {
                 fail("No playable stream found for this video.")
@@ -350,27 +347,6 @@ class CtPlayer(
         exo.setMediaSource(src, resumeMs)
         exo.prepare()
         exo.playWhenReady = wantPlay
-        watchForStall()
-    }
-
-    /**
-     * A fast link that neither plays nor fails (the server just doesn't answer) would keep the spinner turning until
-     * the network times out. If nothing at all is loaded 6 s after start, give up on it once and take the NewPipe
-     * engine's links instead.
-     */
-    private fun watchForStall() {
-        stallJob?.cancel()
-        if (retries > 0 || safe) return
-        stallJob = scope.launch {
-            delay(6_000)
-            if (!released && !firstFrame && error == null && retries == 0 && !safe &&
-                exo.bufferedPosition - exo.currentPosition < 500
-            ) {
-                retries = 1
-                safe = true
-                load(force = true, resumeMs = exo.currentPosition.coerceAtLeast(0L))
-            }
-        }
     }
 
     private fun fail(msg: String) {
@@ -385,7 +361,6 @@ class CtPlayer(
             load(resumeMs = position)
             return
         }
-        safe = true
         load(force = true, resumeMs = position)
     }
 
@@ -532,7 +507,6 @@ class CtPlayer(
         if (released) return
         released = true
         job?.cancel()
-        stallJob?.cancel()
         cueJob?.cancel()
         scope.cancel()
         exo.removeListener(listener)

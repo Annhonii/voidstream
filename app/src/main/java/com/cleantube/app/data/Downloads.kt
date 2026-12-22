@@ -649,6 +649,9 @@ object Downloads {
             item.userAgent = match.userAgent
             item.audioUrl = match.audioUrl
             item.audioUserAgent = match.audioUserAgent
+            // the fresh files can differ in size from the old ones
+            item.size = match.size
+            item.audioSize = match.audioSize
             true
         }
     } catch (e: kotlinx.coroutines.CancellationException) {
