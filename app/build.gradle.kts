@@ -105,6 +105,6 @@ dependencies {
     // Pinned to the same commit the NewPipe app uses (gradle/libs.versions.toml there).
     // If YouTube breaks downloads again, take the newer value from NewPipe or a release tag:
     // https://github.com/TeamNewPipe/NewPipeExtractor/releases
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:87dea8c68c654025d6eeb8dea80f1c211c2f5d32")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
