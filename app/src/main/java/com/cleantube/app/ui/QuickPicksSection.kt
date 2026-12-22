@@ -1,5 +1,6 @@
 package com.cleantube.app.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.aspectRatio
