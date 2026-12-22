@@ -1,5 +1,9 @@
 package com.cleantube.app.ui
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.text.font.FontWeight
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -91,9 +95,9 @@ private val AvatarBig = 62.dp
 private val AvatarSmall = 42.dp
 private val BtnBig = 46.dp          // round search / bell buttons
 private val BtnSmall = 42.dp
-private val GreetGapTop = 14.dp     // photo -> greeting
-private val GreetH = 88.dp          // two lines of the greeting
-private val GreetGapBottom = 18.dp  // greeting -> navigation row
+private val GreetGapTop = 10.dp     // photo -> greeting
+private val GreetH = 60.dp          // two lines of the greeting
+private val GreetGapBottom = 14.dp  // greeting -> navigation row
 private val NavH = 50.dp          // height (thickness) of the navigation pill and the round Shorts button
 private val NavPadH = 12.dp         // screen edge -> navigation row (smaller than PadH, so the pill is wider than the rows above)
 private val ShortsGap = 8.dp
@@ -284,6 +288,8 @@ fun CollapsingHeader(
     val selBg = lerp(Accent, Color.White, t)
     val onSel = lerp(OnAccent, Color.Black, t)
     val barColor = lerp(Bg, Color.Black, t)
+    // follows the system font size up to 1.3x; beyond that the greeting would run into the tabs
+    val textFit = (1.3f / androidx.compose.ui.platform.LocalDensity.current.fontScale).coerceAtMost(1f)
     val greetingStyle = androidx.compose.ui.text.TextStyle(
         fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.8).sp
     )
@@ -301,11 +307,11 @@ fun CollapsingHeader(
             ) {
                 if (firstName.isNotEmpty()) {
                     Text(
-                        "Welcome back,", style = greetingStyle, color = fg.copy(alpha = 0.55f),
+                        "Welcome back,", style = greetingStyle.copy(fontSize = 15.sp * textFit, lineHeight = 21.sp * textFit, fontWeight = FontWeight.Medium, letterSpacing = 0.sp), color = fg.copy(alpha = 0.65f),
                         maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "$firstName!", style = greetingStyle, color = fg,
+                        "$firstName!", style = greetingStyle.copy(fontSize = 28.sp * textFit, lineHeight = 36.sp * textFit, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp), color = fg,
                         maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -318,7 +324,7 @@ fun CollapsingHeader(
                     .background(surface),
                 contentAlignment = Alignment.Center
             ) {
-                if (thumb.isNotEmpty()) AppImage(thumb, Modifier.fillMaxSize(), CircleShape)
+                if (thumb.isNotEmpty()) AppImage(thumb, Modifier.fillMaxSize().border(1.dp, fg.copy(alpha = 0.12f), CircleShape).padding(3.dp), CircleShape)
                 else Icon(Icons.Rounded.PersonOutline, contentDescription = "Account", tint = fg, modifier = Modifier.size(28.dp))
             }
             // 2: search bar (round at first, grows to the left into a wide bar); tap opens the search page

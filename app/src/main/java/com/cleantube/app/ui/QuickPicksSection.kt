@@ -1,5 +1,12 @@
 package com.cleantube.app.ui
 
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -68,7 +75,7 @@ fun QuickPicksSection() {
             "Quick picks",
             color = TextPrimary,
             fontSize = 20.sp,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
         )
         val status = when {
@@ -88,72 +95,42 @@ fun QuickPicksSection() {
             )
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val cardW = (maxWidth * 0.8f).coerceIn(232.dp, 340.dp)
-            val cardH = 250.dp
+            // leaves a small part of the next card visible, so it is clear the row scrolls
+            val cardW = (maxWidth - 56.dp).coerceIn(220.dp, 340.dp)
+            val shape = RoundedCornerShape(16.dp)
             if (cards.isEmpty()) {
-                // first load: grey placeholders in the same shape
-                Row(Modifier.padding(horizontal = 16.dp)) {
-                    Box(Modifier.width(cardW).height(cardH).clip(RoundedCornerShape(28.dp)).background(Hairline).shimmer())
-                }
+                Box(Modifier.padding(horizontal = 16.dp).width(cardW).aspectRatio(16f / 9f).clip(shape).background(Hairline).shimmer())
             } else {
-                HorizontalMultiBrowseCarousel(
-                    state = rememberCarouselState { cards.size },
-                    preferredItemWidth = cardW,
-                    itemSpacing = 8.dp,
+                val row = rememberLazyListState()
+                LazyRow(
+                    state = row,
+                    flingBehavior = rememberSnapFlingBehavior(row, SnapPosition.Start),
                     contentPadding = PaddingValues(horizontal = 16.dp),
-                    modifier = Modifier.fillMaxWidth().height(cardH)
-                ) { index ->
-                    val v = cards[index]
-                    val fresh = v.id in QuickPicks.freshIds
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .maskClip(RoundedCornerShape(28.dp))
-                            .background(Hairline)
-                            .clickable { nav.push(Route.Video(v.id, v)) }
-                    ) {
-                        VideoThumb(v.id, Modifier.fillMaxSize())
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        0f to Color.Transparent,
-                                        0.5f to Color(0x14000000),
-                                        1f to Color(0xD6000000)
-                                    )
-                                )
-                        )
-                        if (fresh) {
-                            Badge("NEW", Color(0xFFE53935), Modifier.align(Alignment.TopStart).padding(14.dp))
-                        }
-                        if (v.live) {
-                            Badge("LIVE", Color.Black, Modifier.align(Alignment.TopEnd).padding(14.dp))
-                        } else if (v.durationSec > 0) {
-                            Badge(formatDuration(v.durationSec), Color(0xB3000000), Modifier.align(Alignment.TopEnd).padding(14.dp))
-                        }
-                        Column(Modifier.align(Alignment.BottomStart).padding(horizontal = 18.dp, vertical = 16.dp)) {
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(cards, key = { it.id }) { v ->
+                        Column(Modifier.width(cardW).bouncyClickable(pressedScale = 0.97f) { nav.push(Route.Video(v.id, v)) }) {
+                            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(shape).background(Hairline)) {
+                                VideoThumb(v.id, Modifier.fillMaxSize())
+                                if (v.id in QuickPicks.freshIds) {
+                                    Badge("New", Color(0xFFD32F2F), Modifier.align(Alignment.TopStart).padding(8.dp))
+                                }
+                                val time = if (v.live) "LIVE" else if (v.durationSec > 0) formatDuration(v.durationSec) else ""
+                                if (time.isNotEmpty()) {
+                                    Badge(time, if (v.live) Color(0xFFD32F2F) else Color(0xCC000000), Modifier.align(Alignment.BottomEnd).padding(8.dp))
+                                }
+                            }
                             Text(
-                                v.title,
-                                color = Color.White,
-                                fontSize = 18.sp,
-                                lineHeight = 23.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                v.title, color = TextPrimary, fontSize = 15.sp, lineHeight = 21.sp,
+                                fontWeight = FontWeight.SemiBold, minLines = 2, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp, start = 2.dp, end = 2.dp)
                             )
-                            Spacer(Modifier.height(4.dp))
                             val meta = listOf(v.channelTitle, v.ageText.ifEmpty { com.cleantube.app.data.timeAgo(v.publishedAt) })
                                 .filter { it.isNotEmpty() }.joinToString(" • ")
-                            if (meta.isNotEmpty()) {
-                                Text(
-                                    meta,
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                meta, color = TextMuted, fontSize = 13.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp, start = 2.dp)
+                            )
                         }
                     }
                 }

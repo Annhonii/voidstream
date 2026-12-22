@@ -1,5 +1,11 @@
 package com.cleantube.app.ui
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.padding
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -110,14 +116,15 @@ fun SubscriptionStrip(channels: List<ChannelItem>, videos: List<VideoItem>) {
                     val c = list[i]
                     Column(
                         Modifier
-                            .bouncyClickable(pressedScale = 0.9f) { nav.push(Route.Channel(c.id, c)) },
+                            .bouncyClickable(pressedScale = 0.9f) { nav.push(Route.Channel(c.id, c)) }
+                            .semantics { contentDescription = c.title },
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        AppImage(c.thumb, Modifier.size(58.dp), CircleShape)
+                        AppImage(c.thumb, Modifier.size(60.dp).border(1.dp, TextPrimary.copy(alpha = 0.10f), CircleShape).padding(2.dp), CircleShape)
                         Spacer(Modifier.height(8.dp))
                         Box(
                             Modifier
-                                .size(8.dp)
+                                .size(width = 16.dp, height = 4.dp)
                                 .clip(CircleShape)
                                 .background(if (c.id in fresh) NewDot else Color.Transparent)
                         )
@@ -125,7 +132,7 @@ fun SubscriptionStrip(channels: List<ChannelItem>, videos: List<VideoItem>) {
                 }
             }
             IconButton(onClick = { showAll = true }) {
-                Icon(Icons.Rounded.ChevronRight, contentDescription = "All subscriptions", tint = TextPrimary, modifier = Modifier.size(30.dp))
+                Icon(Icons.Rounded.ChevronRight, contentDescription = "All subscriptions", tint = TextMuted, modifier = Modifier.size(24.dp))
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Hairline))

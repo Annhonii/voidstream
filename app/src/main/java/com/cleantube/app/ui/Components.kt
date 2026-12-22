@@ -425,15 +425,15 @@ fun VideoRow(
             if (isNew) {
                 Text(
                     "NEW",
-                    color = Color.Black,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(bottom = 12.dp)
-                        .clip(RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp))
-                        .background(Color(0xFF2BD34F))
-                        .padding(start = 12.dp, end = 14.dp, top = 3.dp, bottom = 3.dp)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFFD32F2F))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
         }
@@ -445,9 +445,9 @@ fun VideoRow(
                 Text(
                     v.title,
                     color = TextPrimary,
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -458,7 +458,7 @@ fun VideoRow(
                 }
             }
             Box {
-                IconButton(onClick = { menu = true }, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = TextMuted)
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
