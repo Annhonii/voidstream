@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cleantube.app.data.ApiException
 import com.cleantube.app.data.DefaultHiddenTabs
+import com.cleantube.app.data.Downloads
 import com.cleantube.app.data.Graph
 import com.cleantube.app.data.Api
 import com.cleantube.app.data.Session
@@ -526,6 +527,15 @@ fun SettingsScreen() {
                             "Default place for new downloads. You can change it each time.",
                             color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp)
                         )
+                        Text("Simultaneous downloads (at the same time):", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(1, 2, 3, 4, 5).forEach { n ->
+                                Pill("$n", onClick = {
+                                    store.maxConcurrentDownloads = n
+                                    Downloads.kick(ctx)
+                                }, active = store.maxConcurrentDownloads == n)
+                            }
+                        }
                         Text("Connections per download (more is faster, but YouTube may refuse too many):", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(1, 4, 8, 16, 32).forEach { n ->

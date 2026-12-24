@@ -78,6 +78,16 @@ class Store(context: Context) {
             sp.edit().putInt("dl_threads", v).apply()
         }
 
+    private val dlConcurrentState = mutableStateOf(sp.getInt("dl_concurrent", 3).coerceIn(1, 10))
+    /** How many downloads can run at the same time (1 to 10). */
+    var maxConcurrentDownloads: Int
+        get() = dlConcurrentState.value
+        set(value) {
+            val v = value.coerceIn(1, 10)
+            dlConcurrentState.value = v
+            sp.edit().putInt("dl_concurrent", v).apply()
+        }
+
     private val wifiQualityState = mutableStateOf(sp.getInt("wifi_quality", 0))
     /** Fixed video quality on Wi-Fi / ethernet: 0 = Auto, otherwise the height (360, 720, 1080...). */
     var wifiQuality: Int

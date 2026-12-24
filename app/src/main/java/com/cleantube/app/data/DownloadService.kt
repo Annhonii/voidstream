@@ -14,58 +14,99 @@ import androidx.core.app.ServiceCompat
 import com.cleantube.app.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
  * Keeps downloads alive while the app is in the background.
- * Shows one live notification (percent, size, speed, time left, Cancel button) and a separate
- * "finished" / "failed" notification for every download.
+ * Runs up to [Store.maxConcurrentDownloads] downloads in parallel, showing one live summary
+ * notification and a separate "finished" / "failed" notification for every download.
  */
 class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var worker: Job? = null
+    private val lock = Any()
+    private val notifyLock = Any()
+    private var activeCount = 0
+    private var lastStartId = 0
+    private var destroyed = false
     private var lastNotify = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun hasActiveWorkers(): Boolean = synchronized(lock) { activeCount > 0 }
+
+    private fun runningSnapshot(): List<DownloadItem> =
+        Downloads.items.toList().filter { it.status == DlStatus.RUNNING }.sortedBy { it.seq }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannels()
 
         if (intent?.action == ACTION_CANCEL) {
-            // Tapped "Cancel" on the notification: stop the running download; the worker loop moves on / ends.
-            Downloads.items.firstOrNull { it.status == DlStatus.RUNNING }?.let { Downloads.cancel(it) }
-            if (worker?.isActive != true) stopSelf()
+            val running = runningSnapshot()
+            if (running.size > 1) {
+                Downloads.cancelAll()
+            } else {
+                running.firstOrNull()?.let { Downloads.cancel(it) }
+            }
+            if (!hasActiveWorkers()) stopSelf(startId)
             return START_NOT_STICKY
         }
 
         if (intent?.action == ACTION_PAUSE) {
-            // Tapped "Pause" / "Resume" on the notification
-            Downloads.items.firstOrNull { it.status == DlStatus.RUNNING }?.let {
-                if (it.paused) Downloads.resume(it) else Downloads.pause(it)
-                lastNotify = 0L
-                notifyProgress(it)
+            val running = runningSnapshot()
+            if (running.isNotEmpty()) {
+                val allPaused = running.all { it.paused }
+                running.forEach {
+                    if (allPaused) Downloads.resume(it) else Downloads.pause(it)
+                }
+                notifyProgress(force = true)
             }
-            if (worker?.isActive != true) stopSelf()
+            if (!hasActiveWorkers()) stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        startAsForeground(buildProgress(null))
-        if (worker?.isActive != true) {
-            worker = scope.launch {
-                while (true) {
-                    // oldest first; a playlist is queued in its own order
-                    val next = Downloads.items.filter { it.status == DlStatus.QUEUED }.minByOrNull { it.seq } ?: break
-                    Downloads.run(applicationContext, next) { notifyProgress(next) }
-                    postResult(next)
+        synchronized(lock) {
+            lastStartId = startId
+        }
+        val running = runningSnapshot()
+        val waiting = Downloads.items.toList().count { it.status == DlStatus.QUEUED }
+        startAsForeground(buildProgress(running, waiting))
+        dispatch()
+        return START_NOT_STICKY
+    }
+
+    private fun dispatch() {
+        var stopId = -1
+        var startedAny = false
+        synchronized(lock) {
+            if (destroyed) return
+            val limit = Graph.store.maxConcurrentDownloads.coerceIn(1, 10)
+            while (activeCount < limit) {
+                val next = Downloads.claimNext() ?: break
+                activeCount++
+                startedAny = true
+                scope.launch {
+                    try {
+                        Downloads.run(applicationContext, next) { notifyProgress(force = false) }
+                        postResult(next)
+                    } finally {
+                        synchronized(lock) { activeCount-- }
+                        dispatch()
+                        notifyProgress(force = true)
+                    }
                 }
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+            }
+            if (activeCount == 0 && !Downloads.hasQueued()) {
+                stopId = lastStartId
             }
         }
-        return START_NOT_STICKY
+        if (stopId >= 0) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(stopId)
+        } else if (startedAny) {
+            notifyProgress(force = true)
+        }
     }
 
     private fun startAsForeground(n: Notification) {
@@ -76,11 +117,19 @@ class DownloadService : Service() {
         }
     }
 
-    private fun notifyProgress(item: DownloadItem) {
-        val now = System.currentTimeMillis()
-        if (now - lastNotify < 700) return
-        lastNotify = now
-        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildProgress(item))
+    private fun notifyProgress(force: Boolean = false) {
+        val shouldPost = synchronized(notifyLock) {
+            val now = System.currentTimeMillis()
+            if (!force && now - lastNotify < 700) false else {
+                lastNotify = now
+                true
+            }
+        }
+        if (!shouldPost) return
+        val running = runningSnapshot()
+        if (running.isEmpty() && !Downloads.hasQueued()) return
+        val waiting = Downloads.items.toList().count { it.status == DlStatus.QUEUED }
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildProgress(running, waiting))
     }
 
     private fun openApp(): PendingIntent {
@@ -110,8 +159,7 @@ class DownloadService : Service() {
         ).filter { it.isNotEmpty() }.joinToString("  •  ")
     }
 
-    private fun buildProgress(item: DownloadItem?): Notification {
-        val waiting = Downloads.items.count { it.status == DlStatus.QUEUED }
+    private fun buildProgress(running: List<DownloadItem>, waiting: Int): Notification {
         val cancel = PendingIntent.getService(
             this, 1, Intent(this, DownloadService::class.java).setAction(ACTION_CANCEL),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -122,24 +170,82 @@ class DownloadService : Service() {
         )
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(item?.title ?: "Starting download…")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openApp())
-        if (item != null && item.phase.isEmpty()) b.addAction(0, if (item.paused) "Resume" else "Pause", pause)
-        b.addAction(0, "Cancel", cancel)
         if (waiting > 0) b.setSubText("$waiting more waiting")
-        if (item == null) {
-            b.setProgress(100, 0, true)
-        } else {
-            val text = progressText(item)
-            b.setContentText(text)
-            b.setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            val indeterminate = item.phase.isNotEmpty() || (item.progress <= 0f && !item.paused)
-            b.setProgress(100, (item.progress * 100).toInt(), indeterminate)
+
+        when {
+            running.isEmpty() -> {
+                b.setContentTitle("Starting download…")
+                b.addAction(0, "Cancel", cancel)
+                b.setProgress(100, 0, true)
+            }
+            running.size == 1 -> {
+                val item = running.first()
+                b.setContentTitle(item.title)
+                if (item.phase.isEmpty()) b.addAction(0, if (item.paused) "Resume" else "Pause", pause)
+                b.addAction(0, "Cancel", cancel)
+                val text = progressText(item)
+                b.setContentText(text)
+                b.setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                val indeterminate = item.phase.isNotEmpty() || (item.progress <= 0f && !item.paused)
+                b.setProgress(100, (item.progress * 100).toInt(), indeterminate)
+            }
+            else -> {
+                val allPaused = running.all { it.paused }
+                val anyPausable = running.any { it.phase.isEmpty() }
+                val totalSpeed = running.filter { !it.paused && it.phase.isEmpty() }.sumOf { it.speed }
+                val allTotalsKnown = running.all { it.total > 0 }
+                val totalBytes = running.sumOf { it.bytes }
+                val totalSize = if (allTotalsKnown) running.sumOf { it.total } else 0L
+                val avgProgress = if (totalSize > 0) {
+                    (totalBytes.toFloat() / totalSize).coerceIn(0f, 1f)
+                } else {
+                    running.map { it.progress }.average().toFloat().coerceIn(0f, 1f)
+                }
+                val pct = (avgProgress * 100).toInt()
+                val etaSec = if (!allPaused && allTotalsKnown && totalSpeed > 1024) {
+                    ((totalSize - totalBytes) / totalSpeed).coerceAtLeast(0)
+                } else -1L
+
+                b.setContentTitle(if (allPaused) "${running.size} downloads paused" else "Downloading ${running.size} videos")
+                if (anyPausable) b.addAction(0, if (allPaused) "Resume all" else "Pause all", pause)
+                b.addAction(0, "Cancel all", cancel)
+
+                val summary = if (allPaused) {
+                    listOf(
+                        "Paused",
+                        "$pct%",
+                        if (totalSize > 0) "${formatBytes(totalBytes)} of ${formatBytes(totalSize)}" else formatBytes(totalBytes)
+                    )
+                } else {
+                    listOf(
+                        if (etaSec >= 0) "${formatEta(etaSec)} left" else "",
+                        "$pct%",
+                        if (totalSize > 0) "${formatBytes(totalBytes)} of ${formatBytes(totalSize)}" else formatBytes(totalBytes),
+                        formatSpeed(totalSpeed)
+                    )
+                }.filter { it.isNotEmpty() }.joinToString("  •  ")
+
+                val lines = running.take(5).map { d ->
+                    val state = when {
+                        d.phase.isNotEmpty() -> d.phase
+                        d.paused -> "Paused • ${(d.progress * 100).toInt()}%"
+                        d.progress > 0f -> "${(d.progress * 100).toInt()}%"
+                        else -> "Starting…"
+                    }
+                    "${d.title} — $state"
+                } + if (running.size > 5) listOf("…and ${running.size - 5} more") else emptyList()
+
+                b.setContentText(summary)
+                b.setStyle(NotificationCompat.BigTextStyle().bigText((listOf(summary) + lines).joinToString("\n")))
+                val indeterminate = !allPaused && avgProgress <= 0f && running.all { it.phase.isNotEmpty() || it.progress <= 0f }
+                b.setProgress(100, pct, indeterminate)
+            }
         }
         return b.build()
     }
@@ -175,6 +281,9 @@ class DownloadService : Service() {
     }
 
     override fun onDestroy() {
+        synchronized(lock) {
+            destroyed = true
+        }
         scope.cancel()
         super.onDestroy()
     }

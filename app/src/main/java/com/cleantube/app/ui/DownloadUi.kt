@@ -318,12 +318,13 @@ fun DownloadDialog(video: VideoItem, onDone: () -> Unit) {
             else -> "app"
         }
         store.downloadThreads = threads
+        val queued = Downloads.items.count { it.status == DlStatus.RUNNING } >= store.maxConcurrentDownloads
         Downloads.enqueue(
             ctx, video.id, info?.title?.ifEmpty { video.title } ?: video.title, o,
             where = if (toPhone && !toApp) "phone" else "app", threads = threads,
             alsoPhone = toApp && toPhone
         )
-        android.widget.Toast.makeText(ctx, "Download started", android.widget.Toast.LENGTH_SHORT).show()
+        android.widget.Toast.makeText(ctx, if (queued) "Added to queue" else "Download started", android.widget.Toast.LENGTH_SHORT).show()
         onDone()
     }
 
@@ -570,8 +571,10 @@ fun PlaylistDownloadDialog(playlistId: String, title: String, onDone: () -> Unit
                             },
                             color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)
                         )
+                        val maxParallel = store.maxConcurrentDownloads
                         Text(
-                            "Videos download one after another. Each video's link is fetched when its turn comes.",
+                            if (maxParallel > 1) "Up to $maxParallel videos download at the same time. Each video's link is fetched when its turn comes."
+                            else "Videos download one after another. Each video's link is fetched when its turn comes.",
                             color = TextMuted, fontSize = 12.sp
                         )
                     }
@@ -781,9 +784,17 @@ fun DownloadsScreen() {
                 item { EmptyState("No downloads match \"$q\".") }
             }
             if (active.isNotEmpty()) {
-                item { SectionLabel("Downloading (${active.size})") }
-                itemsIndexed(active, key = { _, item -> item.id }) { i, d ->
-                    DownloadRow(d, groupedCardShape(i, active.size, 20.dp), selected = d.id in selectedIds,
+                val orderedActive = active.sortedBy { if (it.status == DlStatus.RUNNING) 0 else 1 }
+                val runningCount = active.count { it.status == DlStatus.RUNNING }
+                val waitingCount = active.size - runningCount
+                val label = when {
+                    waitingCount == 0 -> "Downloading ($runningCount)"
+                    runningCount == 0 -> "Queued ($waitingCount)"
+                    else -> "Downloading ($runningCount, $waitingCount waiting)"
+                }
+                item { SectionLabel(label) }
+                itemsIndexed(orderedActive, key = { _, item -> item.id }) { i, d ->
+                    DownloadRow(d, groupedCardShape(i, orderedActive.size, 20.dp), selected = d.id in selectedIds,
                         selectionMode = selectedIds.isNotEmpty(),
                         onLongPress = { selectedIds = selectedIds + d.id },
                         onToggleSelection = { selectedIds = if (d.id in selectedIds) selectedIds - d.id else selectedIds + d.id })

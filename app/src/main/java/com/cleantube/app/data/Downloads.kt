@@ -78,6 +78,7 @@ class DownloadItem(
 
 object Downloads {
     val items = mutableStateListOf<DownloadItem>()
+    private val queueLock = Any()
     private lateinit var sp: android.content.SharedPreferences
     private var loaded = false
 
@@ -101,9 +102,10 @@ object Downloads {
         }
     }
 
+    @Synchronized
     fun save() {
         val a = JSONArray()
-        items.filter { it.status == DlStatus.DONE }.forEach {
+        items.toList().filter { it.status == DlStatus.DONE }.forEach {
             a.put(
                 JSONObject().put("id", it.id).put("vid", it.videoId).put("title", it.title).put("label", it.label)
                     .put("ext", it.ext).put("mime", it.mime).put("audio", it.audioOnly).put("where", it.where)
@@ -150,9 +152,28 @@ object Downloads {
         startService(context)
     }
 
+    /** Atomically claims the oldest waiting download so parallel workers never pick the same item. */
+    fun claimNext(): DownloadItem? = synchronized(queueLock) {
+        val next = items.filter { it.status == DlStatus.QUEUED }.minByOrNull { it.seq } ?: return null
+        next.status = DlStatus.RUNNING
+        next.error = ""
+        next
+    }
+
+    fun hasQueued(): Boolean = synchronized(queueLock) {
+        items.any { it.status == DlStatus.QUEUED }
+    }
+
+    /** Ensures the service runs if downloads are waiting (for example after raising the simultaneous limit). */
+    fun kick(context: Context) {
+        if (hasQueued()) startService(context)
+    }
+
     /** Drops every download that has not started yet (a big playlist is otherwise removed one by one). */
     fun removeWaiting() {
-        items.removeAll { it.status == DlStatus.QUEUED }
+        synchronized(queueLock) {
+            items.removeAll { it.status == DlStatus.QUEUED }
+        }
         save()
     }
 
@@ -175,22 +196,46 @@ object Downloads {
 
     /** Puts a failed / cancelled download back in the queue. */
     fun retry(context: Context, item: DownloadItem) {
-        if (item.status == DlStatus.RUNNING || item.status == DlStatus.QUEUED) return
-        item.cancelled = false
-        item.paused = false
-        item.error = ""
-        item.progress = 0f
-        item.bytes = 0
-        item.speed = 0
-        item.etaSec = -1
-        item.status = DlStatus.QUEUED
+        synchronized(queueLock) {
+            if (item.status == DlStatus.RUNNING || item.status == DlStatus.QUEUED) return
+            item.cancelled = false
+            item.paused = false
+            item.error = ""
+            item.progress = 0f
+            item.bytes = 0
+            item.speed = 0
+            item.etaSec = -1
+            item.status = DlStatus.QUEUED
+        }
         startService(context)
     }
 
     /** Stops a running download but keeps it in the list (so it can be retried). */
     fun cancel(item: DownloadItem) {
-        item.cancelled = true
-        item.paused = false
+        synchronized(queueLock) {
+            item.cancelled = true
+            item.paused = false
+        }
+    }
+
+    /** Stops every running download and marks waiting ones cancelled so the queue stays stopped. */
+    fun cancelAll() {
+        synchronized(queueLock) {
+            items.forEach { item ->
+                when (item.status) {
+                    DlStatus.RUNNING -> {
+                        item.cancelled = true
+                        item.paused = false
+                    }
+                    DlStatus.QUEUED -> {
+                        item.cancelled = true
+                        item.paused = false
+                        item.status = DlStatus.CANCELLED
+                    }
+                    else -> {}
+                }
+            }
+        }
     }
 
     /** Pauses a running transfer: the connections stop and wait; Resume carries on from the same byte. */
@@ -206,8 +251,10 @@ object Downloads {
     }
 
     fun remove(context: Context, item: DownloadItem, deleteFile: Boolean) {
-        item.cancelled = true
-        item.paused = false
+        synchronized(queueLock) {
+            item.cancelled = true
+            item.paused = false
+        }
         if (deleteFile && item.location.isNotEmpty()) {
             runCatching {
                 if (item.location.startsWith("content://")) {
@@ -221,7 +268,9 @@ object Downloads {
                 } else File(item.location).delete()
             }
         }
-        items.remove(item)
+        synchronized(queueLock) {
+            items.remove(item)
+        }
         save()
     }
 
@@ -290,7 +339,7 @@ object Downloads {
         } else {
             // Android 9 and older: plain public folder (needs the storage permission)
             val dir = File(Environment.getExternalStoragePublicDirectory(base), sub)
-            if (!dir.exists() && !dir.mkdirs()) throw java.io.IOException("Couldn't create the folder in phone storage.")
+            if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) throw java.io.IOException("Couldn't create the folder in phone storage.")
             val target = File(dir, name)
             try {
                 src.copyTo(target, overwrite = true)
@@ -362,7 +411,7 @@ object Downloads {
             File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "downloads")
         }
         val place = if (item.folder.isNotEmpty()) File(dir, item.folder) else dir
-        if (!place.exists() && !place.mkdirs()) throw java.io.IOException("Couldn't create the folder. Try \"In app\" storage.")
+        if (!place.exists() && !place.mkdirs() && !place.isDirectory) throw java.io.IOException("Couldn't create the folder. Try \"In app\" storage.")
         val f = File(place, name)
         return Target(f.outputStream(), f.absolutePath, finish = {}, abort = { f.delete() })
     }
@@ -599,9 +648,11 @@ object Downloads {
 
     /** YouTube is refusing this network: stop asking for the links of the other waiting playlist items. */
     private fun pauseWaiting(except: DownloadItem) {
-        items.filter { it !== except && it.status == DlStatus.QUEUED && it.url.isEmpty() }.forEach {
-            it.error = "Paused: YouTube is refusing this network right now. Tap Retry in a few minutes."
-            it.status = DlStatus.FAILED
+        synchronized(queueLock) {
+            items.filter { it !== except && it.status == DlStatus.QUEUED && it.url.isEmpty() }.forEach {
+                it.error = "Paused: YouTube is refusing this network right now. Tap Retry in a few minutes."
+                it.status = DlStatus.FAILED
+            }
         }
     }
 
@@ -718,6 +769,7 @@ object Downloads {
         val work = File(ctx.cacheDir, "dl/${item.id}")
         var target: Target? = null
         try {
+            if (item.cancelled) throw DlCancelled()
             work.deleteRecursively()
             work.mkdirs()
             if (item.url.isEmpty()) resolveLinks(item, onProgress) // playlist item: its turn has come
