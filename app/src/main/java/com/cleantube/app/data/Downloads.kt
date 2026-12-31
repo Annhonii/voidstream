@@ -27,6 +27,9 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class DlStatus { QUEUED, RUNNING, DONE, FAILED, CANCELLED }
 
@@ -656,12 +659,30 @@ object Downloads {
         }
     }
 
+    private const val LOOKUP_GAP_MS = 4_000L
+    private val lookupLock = Mutex()
+    private var lastLookup = 0L
+
+    /**
+     * Link lookups of all parallel downloads go one at a time with a pause between them: a burst of requests gets
+     * this network blocked by YouTube. The transfers themselves still run side by side.
+     */
+    private suspend fun lookUp(videoId: String) = lookupLock.withLock {
+        val wait = lastLookup + LOOKUP_GAP_MS - SystemClock.elapsedRealtime()
+        if (lastLookup > 0 && wait > 0) delay(wait)
+        try {
+            Streams.fetch(videoId)
+        } finally {
+            lastLookup = SystemClock.elapsedRealtime()
+        }
+    }
+
     /** Playlist items are queued without links; this finds them (and the real size / format) when the item's turn comes. */
     private suspend fun resolveLinks(item: DownloadItem, onProgress: () -> Unit) {
         item.phase = "Getting the link…"
         onProgress()
         val info = try {
-            Streams.fetch(item.videoId)
+            lookUp(item.videoId)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -692,7 +713,7 @@ object Downloads {
 
     /** Asks the NewPipe engine for fresh links of the same quality (links expire or get refused). */
     private suspend fun refreshLinks(item: DownloadItem): Boolean = try {
-        val info = Streams.fetch(item.videoId)
+        val info = lookUp(item.videoId)
         val match = info.options.firstOrNull { it.label == item.label && it.audioOnly == item.audioOnly }
             ?: info.options.firstOrNull { it.audioOnly == item.audioOnly && it.merge == item.merge && it.ext == item.ext }
         if (match == null) false else {
