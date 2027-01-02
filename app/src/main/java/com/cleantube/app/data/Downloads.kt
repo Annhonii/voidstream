@@ -88,32 +88,53 @@ object Downloads {
     fun init(context: Context) {
         if (loaded) return
         loaded = true
+        workRoot = File(context.applicationContext.filesDir, "dl")
         sp = context.applicationContext.getSharedPreferences("downloads", Context.MODE_PRIVATE)
         val arr = try { JSONArray(sp.getString("items", "[]")) } catch (e: Exception) { JSONArray() }
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val st = runCatching { DlStatus.valueOf(o.optString("status")) }.getOrDefault(DlStatus.FAILED)
-            if (st != DlStatus.DONE) continue // unfinished downloads don't survive a restart
-            items.add(
-                DownloadItem(
-                    o.optString("id"), o.optString("vid"), o.optString("title"), o.optString("label"),
-                    o.optString("ext"), o.optString("mime"), o.optBoolean("audio"), o.optString("where"),
-                    "", "", o.optLong("size"), "", 0, false, 1, DlStatus.DONE, o.optString("loc"), o.optLong("size"),
-                    folder = o.optString("folder")
-                ).also { it.progress = 1f }
+            val done = st == DlStatus.DONE
+            val item = DownloadItem(
+                o.optString("id"), o.optString("vid"), o.optString("title"), o.optString("label"),
+                o.optString("ext"), o.optString("mime"), o.optBoolean("audio"), o.optString("where"),
+                o.optString("url"), o.optString("ua"), o.optLong("size"), o.optString("aurl"), o.optLong("asize"),
+                o.optBoolean("merge"), o.optInt("threads", 1),
+                status = if (done || st == DlStatus.CANCELLED) st else DlStatus.FAILED,
+                location = o.optString("loc"), bytes = if (done) o.optLong("size") else 0L,
+                audioUserAgent = o.optString("aua"), folder = o.optString("folder"),
+                maxHeight = o.optInt("maxh"), alsoPhone = o.optBoolean("also")
             )
+            if (done) item.progress = 1f else {
+                if (item.status == DlStatus.FAILED) item.error = "Stopped before it finished. Tap Retry to continue."
+                item.bytes = savedBytes(File(workRoot, item.id))
+                if (item.total > 0) item.progress = (item.bytes.toFloat() / item.total).coerceIn(0f, 0.99f)
+            }
+            items.add(item)
         }
+        // partial files of downloads that are no longer in the list
+        val known = items.map { it.id }.toSet()
+        workRoot.listFiles()?.filter { it.name !in known }?.forEach { it.deleteRecursively() }
+        File(context.applicationContext.cacheDir, "dl").deleteRecursively()
     }
+
+    private lateinit var workRoot: File
 
     @Synchronized
     fun save() {
         val a = JSONArray()
-        items.toList().filter { it.status == DlStatus.DONE }.forEach {
-            a.put(
-                JSONObject().put("id", it.id).put("vid", it.videoId).put("title", it.title).put("label", it.label)
-                    .put("ext", it.ext).put("mime", it.mime).put("audio", it.audioOnly).put("where", it.where)
-                    .put("size", it.bytes).put("loc", it.location).put("status", "DONE").put("folder", it.folder)
-            )
+        items.toList().forEach {
+            val done = it.status == DlStatus.DONE
+            val o = JSONObject().put("id", it.id).put("vid", it.videoId).put("title", it.title).put("label", it.label)
+                .put("ext", it.ext).put("mime", it.mime).put("audio", it.audioOnly).put("where", it.where)
+                .put("size", if (done) it.bytes else it.size).put("loc", it.location).put("status", it.status.name)
+                .put("folder", it.folder)
+            if (!done) {
+                o.put("url", it.url).put("ua", it.userAgent).put("aurl", it.audioUrl).put("asize", it.audioSize)
+                    .put("aua", it.audioUserAgent).put("merge", it.merge).put("threads", it.threads)
+                    .put("maxh", it.maxHeight).put("also", it.alsoPhone)
+            }
+            a.put(o)
         }
         sp.edit().putString("items", a.toString()).apply()
     }
@@ -152,6 +173,7 @@ object Downloads {
             )
         }
         items.addAll(0, made) // shown in playlist order; the first video has the lowest queue number
+        save()
         startService(context)
     }
 
@@ -175,6 +197,7 @@ object Downloads {
     /** Drops every download that has not started yet (a big playlist is otherwise removed one by one). */
     fun removeWaiting() {
         synchronized(queueLock) {
+            items.filter { it.status == DlStatus.QUEUED }.forEach { File(workRoot, it.id).deleteRecursively() }
             items.removeAll { it.status == DlStatus.QUEUED }
         }
         save()
@@ -190,6 +213,7 @@ object Downloads {
             audioUserAgent = o.audioUserAgent, alsoPhone = alsoPhone && where == "app"
         )
         items.add(0, item)
+        save()
         startService(context)
     }
 
@@ -204,8 +228,6 @@ object Downloads {
             item.cancelled = false
             item.paused = false
             item.error = ""
-            item.progress = 0f
-            item.bytes = 0
             item.speed = 0
             item.etaSec = -1
             item.status = DlStatus.QUEUED
@@ -274,6 +296,8 @@ object Downloads {
         synchronized(queueLock) {
             items.remove(item)
         }
+        // a running download deletes its own partial files when it notices the cancel
+        if (item.status != DlStatus.RUNNING) File(workRoot, item.id).deleteRecursively()
         save()
     }
 
@@ -425,6 +449,7 @@ object Downloads {
     private class Refused(msg: String) : java.io.IOException(msg)
 
     private const val CHUNK = 2L * 1024 * 1024
+    private const val MAX_FAILS = 8
 
     private fun isGoogleVideo(url: String) = url.contains("googlevideo.com") || url.contains("/videoplayback")
 
@@ -474,21 +499,24 @@ object Downloads {
     }
 
     /**
-     * One 2 MB range request, written at its own offset. Tried up to 3 times, switching between the URL-parameter
+     * One 2 MB range request, written at its own offset. A dropped or reset connection is retried from the last byte
+     * received, and only 8 failures in a row without any new data give up. Retries switch between the URL-parameter
      * and the header way of asking for a range, because which one YouTube accepts depends on the link.
      * Pausing closes the connection and waits; resuming asks for the rest of the chunk (from the byte it stopped at).
      */
     private fun fetchChunk(
         url: String, ua: String, start: Long, end: Long, ch: java.nio.channels.FileChannel,
-        stop: () -> Boolean, item: DownloadItem, done: AtomicLong, buf: ByteArray, tick: () -> Unit
+        stop: () -> Boolean, item: DownloadItem, done: AtomicLong, buf: ByteArray, tick: () -> Unit,
+        have: Long, saved: (Long) -> Unit
     ) {
-        var lastError: Exception? = null
+        var fails = 0
         var refused = 0
-        for (attempt in 0 until 3) {
-            var got = 0L
-            var pos = start
+        var pos = start + have
+        if (pos > end) return
+        while (true) {
+            val from = pos
             val paramFirst = isGoogleVideo(url)
-            val paramStyle = if (paramFirst) attempt % 2 == 0 else false
+            val paramStyle = if (paramFirst) fails % 2 == 0 else false
             try {
                 while (pos <= end) {
                     // a pause is waited out BEFORE a connection is opened, so no connection sits idle and times out
@@ -513,7 +541,7 @@ object Downloads {
                                 if (n < 0) break
                                 ch.write(java.nio.ByteBuffer.wrap(buf, 0, n), pos)
                                 pos += n
-                                got += n
+                                saved(pos - start)
                                 done.addAndGet(n.toLong())
                                 tick()
                             }
@@ -528,29 +556,71 @@ object Downloads {
             } catch (e: DlCancelled) {
                 throw e
             } catch (e: Exception) {
-                done.addAndGet(-got) // this chunk starts over
-                lastError = e
-                if (e is Refused) refused++
                 if (stop()) throw DlCancelled()
-                if (attempt < 2) Thread.sleep(400L * (attempt + 1))
+                if (e is Refused && ++refused >= 3) throw e
+                fails = if (pos > from) 1 else fails + 1
+                if (fails >= MAX_FAILS) throw e
+                // wait longer each time (0.5 s up to 8 s) so a network switch or a short drop can pass
+                val until = SystemClock.elapsedRealtime() + minOf(500L shl (fails - 1), 8_000L)
+                while (SystemClock.elapsedRealtime() < until) {
+                    if (stop()) throw DlCancelled()
+                    Thread.sleep(100)
+                }
             }
         }
-        if (refused > 0 && lastError is Refused) throw lastError
-        throw lastError ?: java.io.IOException("Download failed.")
     }
+
+    /** "x.tmp.pos" holds, for every chunk of "x.tmp", how many of its bytes are already written (8 bytes each). */
+    private fun posFile(dest: File) = File(dest.path + ".pos")
+    private fun sigFile(dest: File) = File(dest.path + ".sig")
+
+    private fun chunkCount(size: Long) = ((size + CHUNK - 1) / CHUNK).toInt()
+
+    /** Identifies the remote file: fresh links to the same file give the same value, so its partial data stays usable. */
+    private fun signature(url: String, size: Long): String {
+        fun param(name: String) = Regex("[?&]$name=([^&]+)").find(url)?.groupValues?.get(1) ?: ""
+        return "$size:${param("itag")}:${param("lmt")}"
+    }
+
+    /** Throws the partial data of [dest] away unless it belongs to the same remote file. */
+    private fun prepare(dest: File, url: String, size: Long) {
+        val sig = signature(url, size)
+        val usable = dest.length() == size && posFile(dest).length() == chunkCount(size) * 8L &&
+            runCatching { sigFile(dest).readText() }.getOrNull() == sig
+        if (!usable) {
+            dest.delete()
+            posFile(dest).delete()
+            sigFile(dest).writeText(sig)
+        }
+    }
+
+    private fun bytesIn(pos: File): Long = runCatching {
+        java.io.DataInputStream(pos.inputStream().buffered()).use { input ->
+            var sum = 0L
+            repeat((pos.length() / 8).toInt()) { sum += input.readLong() }
+            sum
+        }
+    }.getOrDefault(0L)
+
+    private fun savedBytes(work: File): Long =
+        bytesIn(posFile(File(work, "main.tmp"))) + bytesIn(posFile(File(work, "audio.tmp")))
 
     /** Downloads one file of known [size] with [threads] parallel connections. */
     private suspend fun fetchFile(url: String, ua: String, size: Long, dest: File, threads: Int, item: DownloadItem, done: AtomicLong, tick: () -> Unit) {
-        val chunks = ((size + CHUNK - 1) / CHUNK).toInt()
+        val chunks = chunkCount(size)
         val workers = threads.coerceIn(1, 32).coerceAtMost(chunks)
         val next = java.util.concurrent.atomic.AtomicInteger(0)
         val failed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val cause = java.util.concurrent.atomic.AtomicReference<Throwable>()
         val stop = { item.cancelled || failed.get() }
         val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
         val raf = java.io.RandomAccessFile(dest, "rw")
+        val posRaf = java.io.RandomAccessFile(posFile(dest), "rw")
         try {
             raf.setLength(size)
+            posRaf.setLength(chunks * 8L)
             val ch = raf.channel
+            val posCh = posRaf.channel
             kotlinx.coroutines.coroutineScope {
                 repeat(workers) {
                     launch(pool.asCoroutineDispatcher()) {
@@ -562,18 +632,32 @@ object Downloads {
                                 if (i >= chunks) break
                                 val start = i * CHUNK
                                 val end = minOf(start + CHUNK, size) - 1
-                                fetchChunk(url, ua, start, end, ch, stop, item, done, buf, tick)
+                                val cell = java.nio.ByteBuffer.allocate(8)
+                                posCh.read(cell, i * 8L)
+                                val have = if (cell.hasRemaining()) 0L else cell.getLong(0).coerceIn(0L, end - start + 1)
+                                fetchChunk(url, ua, start, end, ch, stop, item, done, buf, tick, have) { written ->
+                                    cell.clear()
+                                    cell.putLong(0, written)
+                                    posCh.write(cell, i * 8L)
+                                }
                             }
                         } catch (e: Throwable) {
-                            if (e !is DlCancelled) failed.set(true)
+                            if (e !is DlCancelled) {
+                                cause.compareAndSet(null, e)
+                                failed.set(true)
+                            }
                             throw e
                         }
                     }
                 }
             }
+        } catch (e: Exception) {
+            // report the real failure, not the "cancelled" of the other connections it stopped
+            throw cause.get() ?: e
         } finally {
             pool.shutdown()
             runCatching { raf.close() }
+            runCatching { posRaf.close() }
         }
     }
 
@@ -732,8 +816,8 @@ object Downloads {
         false
     }
 
-    /** Transfers the file(s) of [item] into [work]; returns the finished file (joined when picture and sound are separate). */
-    private suspend fun transfer(item: DownloadItem, work: File, onProgress: () -> Unit): File {
+    /** Transfers the file(s) of [item] into [work], carrying on from what is already there. */
+    private suspend fun transfer(item: DownloadItem, work: File, onProgress: () -> Unit) {
         val mainUa = item.userAgent.ifEmpty { Np.USER_AGENT }
         val audioUa = item.audioUserAgent.ifEmpty { mainUa }
 
@@ -751,7 +835,14 @@ object Downloads {
         item.total = total
         item.phase = ""
 
-        val done = AtomicLong(0)
+        val first = File(work, "main.tmp")
+        val sound = File(work, "audio.tmp")
+        prepare(first, item.url, mainSize)
+        if (item.merge) prepare(sound, item.audioUrl, audioSize)
+        val done = AtomicLong(savedBytes(work))
+        item.bytes = done.get()
+        item.progress = (done.get().toFloat() / total).coerceIn(0f, 0.99f)
+        save() // so that Retry also works after the app was closed in the middle
         val meter = SpeedMeter()
         val lastUi = AtomicLong(0)
         val tick = {
@@ -768,45 +859,85 @@ object Downloads {
             }
         }
 
-        val first = File(work, "main.tmp")
         fetchFile(item.url, mainUa, mainSize, first, item.threads, item, done, tick)
+        if (item.merge) fetchFile(item.audioUrl, audioUa, audioSize, sound, item.threads, item, done, tick)
+    }
+
+    /** Returns the finished file of a complete transfer (joined when picture and sound are separate). */
+    private fun assemble(item: DownloadItem, work: File, onProgress: () -> Unit): File {
+        val first = File(work, "main.tmp")
         if (!item.merge) return first
-        val sound = File(work, "audio.tmp")
-        fetchFile(item.audioUrl, audioUa, audioSize, sound, item.threads, item, done, tick)
         item.speed = 0
         item.etaSec = -1
         item.phase = "Merging…"
         item.progress = 0.99f
         onProgress()
         val joined = File(work, "joined.mp4")
-        mux(first, sound, joined)
+        joined.delete()
+        try {
+            mux(first, File(work, "audio.tmp"), joined)
+        } catch (e: Exception) {
+            work.deleteRecursively() // the data can't be joined: the next try has to start clean
+            throw e
+        }
         return joined
+    }
+
+    private val RETRY_WAITS = longArrayOf(3_000, 10_000, 20_000, 30_000, 60_000)
+
+    /**
+     * Gets the link (if needed) and transfers, and on a network problem waits and carries on by itself.
+     * Gives up after [RETRY_WAITS] many failures in a row that brought no new data.
+     */
+    private suspend fun transferWithRetries(item: DownloadItem, work: File, onProgress: () -> Unit) {
+        var fails = 0
+        var refreshed = false
+        while (true) {
+            if (item.cancelled) throw DlCancelled()
+            val before = savedBytes(work)
+            try {
+                if (item.url.isEmpty()) resolveLinks(item, onProgress) // playlist item: its turn has come
+                transfer(item, work, onProgress)
+                return
+            } catch (e: Refused) {
+                // Stale link: get fresh ones from the NewPipe engine and try once more.
+                if (refreshed && savedBytes(work) <= before) throw e
+                item.phase = "Getting a fresh link…"
+                onProgress()
+                if (item.cancelled || !refreshLinks(item)) throw e
+                refreshed = true
+            } catch (e: DlCancelled) {
+                throw e
+            } catch (e: java.io.IOException) {
+                if (Streams.isBlock(e.message) || e.message?.contains("ENOSPC") == true) throw e
+                if (savedBytes(work) > before) fails = 0
+                // a failing link lookup is often permanent (video gone, private), so it gets fewer tries
+                if (fails >= if (item.url.isEmpty()) 2 else RETRY_WAITS.size) throw e
+                item.phase = "Connection lost, retrying…"
+                item.speed = 0
+                item.etaSec = -1
+                onProgress()
+                val until = SystemClock.elapsedRealtime() + RETRY_WAITS[fails++]
+                while (SystemClock.elapsedRealtime() < until) {
+                    if (item.cancelled) throw DlCancelled()
+                    delay(200)
+                }
+            }
+        }
     }
 
     /** Downloads (several connections at once), joins picture and sound if needed, then saves to the chosen place. */
     suspend fun run(ctx: Context, item: DownloadItem, onProgress: () -> Unit) = withContext(Dispatchers.IO) {
         item.status = DlStatus.RUNNING
         item.error = ""
-        val work = File(ctx.cacheDir, "dl/${item.id}")
+        val work = File(workRoot, item.id)
         var target: Target? = null
         try {
             if (item.cancelled) throw DlCancelled()
-            work.deleteRecursively()
             work.mkdirs()
-            if (item.url.isEmpty()) resolveLinks(item, onProgress) // playlist item: its turn has come
-            var source: File
-            try {
-                source = transfer(item, work, onProgress)
-            } catch (e: Refused) {
-                // Stale link: get fresh ones from the NewPipe engine and try once more.
-                item.phase = "Getting a fresh link…"
-                onProgress()
-                if (item.cancelled || !refreshLinks(item)) throw e
-                work.deleteRecursively()
-                work.mkdirs()
-                item.bytes = 0
-                source = transfer(item, work, onProgress)
-            }
+            transferWithRetries(item, work, onProgress)
+            if (item.cancelled) throw DlCancelled()
+            val source = assemble(item, work, onProgress)
             if (item.cancelled) throw DlCancelled()
             item.phase = "Saving…"
             item.speed = 0
@@ -833,6 +964,7 @@ object Downloads {
                 }
             }
             item.status = DlStatus.DONE
+            work.deleteRecursively()
         } catch (e: DlCancelled) {
             runCatching { target?.out?.close() }
             target?.abort?.invoke()
@@ -842,7 +974,6 @@ object Downloads {
             target?.abort?.invoke()
             item.error = "Interrupted."
             item.status = DlStatus.FAILED
-            work.deleteRecursively()
             throw e
         } catch (e: Exception) {
             runCatching { target?.out?.close() }
@@ -853,7 +984,8 @@ object Downloads {
             item.phase = ""
             item.speed = 0
             item.etaSec = -1
-            work.deleteRecursively()
+            // partial files stay for Retry; only a download removed from the list loses them
+            if (item !in items) work.deleteRecursively()
         }
         save()
     }
