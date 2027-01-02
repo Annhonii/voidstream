@@ -88,6 +88,8 @@ object Downloads {
     fun init(context: Context) {
         if (loaded) return
         loaded = true
+        // the default keeps only 5 finished connections for reuse, fewer than one download may use
+        System.setProperty("http.maxConnections", "32")
         workRoot = File(context.applicationContext.filesDir, "dl")
         sp = context.applicationContext.getSharedPreferences("downloads", Context.MODE_PRIVATE)
         val arr = try { JSONArray(sp.getString("items", "[]")) } catch (e: Exception) { JSONArray() }
@@ -448,7 +450,7 @@ object Downloads {
     /** The server (googlevideo.com) said no: the link is probably stale or was made for another client. */
     private class Refused(msg: String) : java.io.IOException(msg)
 
-    private const val CHUNK = 2L * 1024 * 1024
+    private const val CHUNK = 4L * 1024 * 1024
     private const val MAX_FAILS = 8
 
     private fun isGoogleVideo(url: String) = url.contains("googlevideo.com") || url.contains("/videoplayback")
@@ -499,7 +501,7 @@ object Downloads {
     }
 
     /**
-     * One 2 MB range request, written at its own offset. A dropped or reset connection is retried from the last byte
+     * One 4 MB range request, written at its own offset. A dropped or reset connection is retried from the last byte
      * received, and only 8 failures in a row without any new data give up. Retries switch between the URL-parameter
      * and the header way of asking for a range, because which one YouTube accepts depends on the link.
      * Pausing closes the connection and waits; resuming asks for the rest of the chunk (from the byte it stopped at).
@@ -523,6 +525,9 @@ object Downloads {
                     if (item.paused) waitWhilePaused(item)
                     var pausedHere = false
                     val conn = URL(if (paramStyle) withRangeParam(url, pos, end) else url).openConnection() as HttpURLConnection
+                    // a connection that delivered everything is left open for the next chunk: a new one for
+                    // every chunk costs a handshake and starts slow again each time
+                    var reusable = false
                     try {
                         setHeaders(conn, url, ua)
                         if (!paramStyle) conn.setRequestProperty("Range", "bytes=$pos-$end")
@@ -547,8 +552,9 @@ object Downloads {
                             }
                         }
                         if (!pausedHere && pos != end + 1) throw java.io.IOException("Connection ended early.")
+                        reusable = !pausedHere
                     } finally {
-                        conn.disconnect()
+                        if (!reusable) conn.disconnect()
                     }
                     // paused mid-chunk: the loop comes round, waits at the top, then asks for the rest from [pos]
                 }
@@ -579,7 +585,7 @@ object Downloads {
     /** Identifies the remote file: fresh links to the same file give the same value, so its partial data stays usable. */
     private fun signature(url: String, size: Long): String {
         fun param(name: String) = Regex("[?&]$name=([^&]+)").find(url)?.groupValues?.get(1) ?: ""
-        return "$size:${param("itag")}:${param("lmt")}"
+        return "$CHUNK:$size:${param("itag")}:${param("lmt")}"
     }
 
     /** Throws the partial data of [dest] away unless it belongs to the same remote file. */
