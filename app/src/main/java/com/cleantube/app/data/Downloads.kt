@@ -875,7 +875,22 @@ object Downloads {
         val joined = File(work, "joined.mp4")
         joined.delete()
         try {
-            mux(first, File(work, "audio.tmp"), joined)
+            val sound = File(work, "audio.tmp")
+            try {
+                Mp4Merge.merge(first, sound, joined) { f ->
+                    if (item.cancelled) throw DlCancelled()
+                    item.phase = "Merging… ${(f * 100).toInt()}%"
+                    onProgress()
+                }
+            } catch (e: DlCancelled) {
+                throw e
+            } catch (e: Exception) {
+                // an unusual file: join it the slow way, with the phone's own muxer
+                joined.delete()
+                mux(first, sound, joined)
+            }
+        } catch (e: DlCancelled) {
+            throw e
         } catch (e: Exception) {
             work.deleteRecursively() // the data can't be joined: the next try has to start clean
             throw e
